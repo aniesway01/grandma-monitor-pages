@@ -1,0 +1,63 @@
+name: GMM watch
+on:
+  schedule:
+    - cron: "17 1,13 * * *"
+  workflow_dispatch:
+    inputs:
+      test_mail:
+        description: "Fail on purpose to test the notification mail"
+        type: boolean
+        default: false
+permissions:
+  contents: write
+concurrency:
+  group: gmm-watch
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      action: ${{ steps.judge.outputs.action }}
+      reasons: ${{ steps.judge.outputs.reasons }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: data
+          path: data
+      - id: judge
+        run: python .github/gmm-watch/gmm_watch_judge.py --health data/health/status.json --state data/watch/state.json
+      - name: Save the notification state
+        working-directory: data
+        run: |
+          if [ -z "$(git status --porcelain -- watch/state.json)" ]; then exit 0; fi
+          git config user.name "gmm-watch"
+          git config user.email "gmm-watch@users.noreply.github.com"
+          git add watch/state.json
+          git commit -m "watch state"
+          for attempt in 1 2 3 4 5; do
+            git pull --rebase origin data && git push origin HEAD:data && exit 0
+          done
+          exit 1
+  alert:
+    name: "ALERT ${{ needs.check.outputs.reasons }}"
+    needs: check
+    if: needs.check.outputs.action == 'alert'
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "${{ needs.check.outputs.reasons }}. The log of the check job says what to do."
+          exit 1
+  recovered:
+    name: "RECOVERED (this red run is the recovery notice) ${{ needs.check.outputs.reasons }}"
+    needs: check
+    if: needs.check.outputs.action == 'recovered'
+    runs-on: ubuntu-latest
+    steps:
+      - run: exit 1
+  test-mail:
+    name: "TEST notification (no real problem)"
+    if: github.event_name == 'workflow_dispatch' && inputs.test_mail
+    runs-on: ubuntu-latest
+    steps:
+      - run: exit 1
